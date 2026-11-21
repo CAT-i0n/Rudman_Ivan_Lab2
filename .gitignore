@@ -78,6 +78,7 @@ target/
 
 # Jupyter Notebook
 .ipynb_checkpoints
+.chat
 
 # IPython
 profile_default/
@@ -221,3 +222,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Данные лабораторной (см. TASK.md): папка существует локально, но не версионируется
+/data/
+
