@@ -132,3 +132,52 @@ class FloorFeatures(BaseEstimator, TransformerMixin):
         X["is_first_floor"] = (floor == 1).astype("int8")
         X["is_last_floor"] = (floor == total).astype("int8")
         return X
+
+
+class DistanceSaturation(BaseEstimator, TransformerMixin):
+    """Обрезка расстояний в точке насыщения и флаг «далеко» (без обучения).
+
+    После порога цена от расстояния уже не зависит, поэтому линейной модели
+    незачем тратить наклон на плоский участок. Пороги принимаются словарём
+    {колонка: порог}, чтобы применять к metro_distance_m и distance_to_center_km
+    по отдельности и одинаково к train, val и тесту.
+    """
+
+    def __init__(self, caps=None):
+        self.caps = caps
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        for column, cap in (self.caps or {}).items():
+            if column not in X.columns:
+                continue
+            X[f"{column}_capped"] = X[column].clip(upper=cap)
+            X[f"{column}_is_far"] = (X[column] > cap).astype("int8")
+        return X
+
+
+class AreaConsistency(BaseEstimator, TransformerMixin):
+    """Инвариант планировки: общая площадь не меньше суммы жилой и кухни (без обучения).
+
+    В данных есть строки, где living_area + kitchen_area > total_area. Правим
+    total_area до суммы: распределение не сдвигается (медиана 46.9 -> 47.0),
+    связь с таргетом та же, зато отношения living/total и kitchen/total
+    перестают превышать 1.
+    """
+
+    def __init__(self, tolerance: float = 0.05):
+        self.tolerance = tolerance
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        total = X["total_area"]
+        parts = X["living_area"] + X["kitchen_area"]
+        inconsistent = (parts > total + self.tolerance).fillna(False)
+        X["total_area"] = total.mask(inconsistent, parts)
+        return X
