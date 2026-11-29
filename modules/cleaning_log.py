@@ -10,7 +10,7 @@ class CleaningLog:
     """
 
     def __init__(self):
-        self.records: set = set()
+        self.records: list = []
         self.log_columns = [
             "field",
             "issue",
@@ -35,7 +35,7 @@ class CleaningLog:
     ) -> None:
         record = copy(locals())
         del record["self"]
-        self.records.add(record.values())
+        self.records.append(record.values())
 
     def get_df(self) -> pd.DataFrame:
         return pd.DataFrame(data=self.records, columns=self.log_columns)
