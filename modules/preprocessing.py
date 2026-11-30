@@ -234,12 +234,44 @@ class StructuralMissingRules(StatelessMixin, BaseEstimator, TransformerMixin):
         return X
 
 
+LOG_FEATURES = [
+    "log_total_area",
+    "log_distance_to_center",
+    "log_metro_distance",
+]
+
+
+class LogFeatures(StatelessMixin, BaseEstimator, TransformerMixin):
+    """Логарифмы положительных признаков (без обучения).
+
+    Правые хвосты площади и расстояний сжимаются log1p, а связь с таргетом
+    становится ближе к линейной в лог-шкале. По умолчанию трансформер не
+    включён в пайплайн: DomainCleaning(use_logs=True).
+    """
+
+    MAP = {
+        "total_area": "log_total_area",
+        "distance_to_center_km": "log_distance_to_center",
+        "metro_distance_m": "log_metro_distance",
+    }
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        for src, dst in self.MAP.items():
+            X[dst] = np.log1p(X[src].astype(float).clip(lower=0))
+        return X
+
+
 class DomainCleaning(StatelessMixin, BaseEstimator, TransformerMixin):
     """Все правила без обучения, собранные в разделах 2.2–2.4, 3.7, 3.8 и 4."""
 
-    def __init__(self, metro_cap: float = 4000, center_cap: float = 10.0):
+    def __init__(self, metro_cap: float = 4000, center_cap: float = 10.0, use_logs: bool = False):
         self.metro_cap = metro_cap
         self.center_cap = center_cap
+        self.use_logs = use_logs
 
     def fit(self, X, y=None):
         return self
@@ -254,6 +286,9 @@ class DomainCleaning(StatelessMixin, BaseEstimator, TransformerMixin):
             {"metro_distance_m": self.metro_cap, "distance_to_center_km": self.center_cap}
         ).transform(X)
         X = StructuralMissingRules().transform(X)
+        # getattr: старые joblib-артефакты DomainCleaning не содержат use_logs
+        if getattr(self, "use_logs", False):
+            X = LogFeatures().transform(X)
         return X
 
 
@@ -302,16 +337,22 @@ def read_raw(path) -> pd.DataFrame:
     return pd.read_csv(path, sep=";", dtype=str, keep_default_na=False, encoding="utf-8")
 
 
-def build_preprocessor(num_features=None, cat_features=None) -> ColumnTransformer:
+def build_preprocessor(
+    num_features=None, cat_features=None, use_logs: bool = False
+) -> ColumnTransformer:
     """Пайплайн предобработки: принимает сырой DataFrame, отдаёт матрицу признаков.
 
     Числовые без индикатора: медиана по train, затем масштабирование.
     Числовые с индикатором: только NUM_FEATURES_WITH_INDICATOR (floors_total),
     чтобы не плодить индикаторы, дублирующие другие признаки (owner_rating).
     Категориальные: константа «не указано», затем OneHotEncoder с min_frequency.
+    use_logs=True добавляет LOG_FEATURES; тогда DomainCleaning тоже должен быть
+    создан с use_logs=True.
     """
-    num = NUM_FEATURES if num_features is None else num_features
+    num = list(NUM_FEATURES if num_features is None else num_features)
     cat = CAT_FEATURES if cat_features is None else cat_features
+    if use_logs:
+        num += [c for c in LOG_FEATURES if c not in num]
     num_with_indicator = [c for c in num if c in NUM_FEATURES_WITH_INDICATOR]
     num_plain = [c for c in num if c not in NUM_FEATURES_WITH_INDICATOR]
 
