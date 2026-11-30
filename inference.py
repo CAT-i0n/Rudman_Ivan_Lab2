@@ -55,12 +55,8 @@ def main() -> None:
 
     out_dir = test_path.parent
     stem = test_path.stem
-    test.assign(predict=pred).to_csv(
-        out_dir / f"{stem}_predicts.csv", sep=";", index=False, encoding="utf-8"
-    )
-    (out_dir / f"{stem}_metrics.txt").write_text(
-        f"R2={r2:.6f}|MAE={mae:.6f}|RMSE={rmse:.6f}", encoding="utf-8"
-    )
+    test.assign(predict=pred).to_csv(out_dir / f"{stem}_predicts.csv", sep=";", index=False, encoding="utf-8")
+    (out_dir / f"{stem}_metrics.txt").write_text(f"R2={r2:.6f}|MAE={mae:.6f}|RMSE={rmse:.6f}", encoding="utf-8")
 
     print(f"n={len(test)} | R2={r2:.6f} | MAE={mae:.2f} | RMSE={rmse:.2f}")
     print(f"predictions: {out_dir / f'{stem}_predicts.csv'}")

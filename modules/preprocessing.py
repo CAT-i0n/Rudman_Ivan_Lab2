@@ -337,9 +337,7 @@ def read_raw(path) -> pd.DataFrame:
     return pd.read_csv(path, sep=";", dtype=str, keep_default_na=False, encoding="utf-8")
 
 
-def build_preprocessor(
-    num_features=None, cat_features=None, use_logs: bool = False
-) -> ColumnTransformer:
+def build_preprocessor(num_features=None, cat_features=None, use_logs: bool = False) -> ColumnTransformer:
     """Пайплайн предобработки: принимает сырой DataFrame, отдаёт матрицу признаков.
 
     Числовые без индикатора: медиана по train, затем масштабирование.
