@@ -44,9 +44,11 @@ class ParseTypes(StatelessMixin, BaseEstimator, TransformerMixin):
     def transform(self, X):
         X = X.drop(["listing_id"], axis=1)
         X = X.replace("", np.nan)  # пустые строки из выгрузки -> настоящие пропуски
-        X[self.num_comma] = X[self.num_comma].apply(
-            lambda s: pd.to_numeric(s.str.replace(",", ".", regex=False), errors="coerce")
-        ).astype("float64")
+        X[self.num_comma] = (
+            X[self.num_comma]
+            .apply(lambda s: pd.to_numeric(s.str.replace(",", ".", regex=False), errors="coerce"))
+            .astype("float64")
+        )
         X[self.num_plain] = X[self.num_plain].apply(pd.to_numeric, errors="coerce").astype("float64")
         X[self.int_null] = X[self.int_null].apply(pd.to_numeric, errors="coerce").astype("Int64")
         X["rooms"] = X["rooms"].replace({"студия": 0}).pipe(pd.to_numeric, errors="coerce")
@@ -57,11 +59,13 @@ class ParseTypes(StatelessMixin, BaseEstimator, TransformerMixin):
 
 
 def parse_rent(rent: pd.Series) -> pd.Series:
+    """Преобразование таргета в числовой тип.
+
+    Убирает любые пробельные разделители (включая неразрывный пробел) и
+    корректно работает как со строковым, так и с уже числовым рядом.
     """
-    Преобразование таргета в числовой тип
-    """
-    rent = rent.copy()
-    return rent.str.replace(" ", "").apply(pd.to_numeric)
+    rent = pd.Series(rent).astype("string")
+    return pd.to_numeric(rent.str.replace(r"\s+", "", regex=True), errors="coerce")
 
 
 class RenovationCatResolver(StatelessMixin, BaseEstimator, TransformerMixin):
@@ -83,31 +87,33 @@ class RenovationCatResolver(StatelessMixin, BaseEstimator, TransformerMixin):
         return self
 
     def transform(self, X: pd.Series):
-        X = X.copy()
-        X = X.str.lower().str.strip()
-
-        def replace_cat(s: str | None):
-            if s is np.nan:
-                return s
-            for rule in self.RULES:
-                if s.startswith(rule[0]):
-                    return rule[1]
+        def replace_cat(value):
+            # пропуски, pd.NA и нестроковые значения -> NaN, без AttributeError
+            if not isinstance(value, str):
+                return np.nan
+            text = value.lower().strip()
+            for prefix, label in self.RULES:
+                if text.startswith(prefix):
+                    return label
             # в случае если в тесте появятся незнакомые значения
             return np.nan
 
-        return X.apply(replace_cat)
+        return pd.Series(X).map(replace_cat)
 
 
 class UnitsToMeters(StatelessMixin, BaseEstimator, TransformerMixin):
-    
+    def __init__(self, cm_threshold: float = 10.0):
+        self.cm_threshold = cm_threshold
+
     def fit(self, X, y=None):
         return self
 
-    def transform(self, X, cm_threshold=10.0):
+    def transform(self, X):
         X = X.copy()
-        mask = X > cm_threshold          # считаем, что это сантиметры
+        mask = X > self.cm_threshold  # считаем, что это сантиметры
         X[mask] = X[mask] / 100.0
         return X
+
 
 # --- чистка таргета от испорченных значений ---------------------------------
 CORRUPT_RENT_THRESHOLD = 200_000  # пустой зазор между здоровыми (<=149500) и испорченными (>=402000)
@@ -128,7 +134,7 @@ class FloorFeatures(StatelessMixin, BaseEstimator, TransformerMixin):
 
     - floors_total == 0 -> NaN: сентинел «не указано», дома без этажей не бывает;
     - floor > floors_total -> floors_total = NaN: противоречие в данных;
-    - floor_bin: 1 / 2-5 / 6+ (границы по данным: медианы 19000 / 21000 / 23000);
+    - floor_bin: 1 / 2-5 / 6+ (границы по данным: медианы 19000 / 21000 / 23500);
     - is_first_floor, is_last_floor — флаги крайних этажей.
     """
 
@@ -154,10 +160,10 @@ class FloorFeatures(StatelessMixin, BaseEstimator, TransformerMixin):
 class DistanceSaturation(StatelessMixin, BaseEstimator, TransformerMixin):
     """Обрезка расстояний в точке насыщения и флаг «далеко» (без обучения).
 
-    После порога цена от расстояния уже не зависит, поэтому линейной модели
-    незачем тратить наклон на плоский участок. Пороги принимаются словарём
-    {колонка: порог}, чтобы применять к metro_distance_m и distance_to_center_km
-    по отдельности и одинаково к train, val и тесту.
+    После порога наклон заметно меньше, поэтому линейной модели незачем тратить
+    наклон на дальний участок. Пороги принимаются словарём {колонка: порог},
+    чтобы применять к metro_distance_m и distance_to_center_km по отдельности и
+    одинаково к train, val и тесту.
     """
 
     def __init__(self, caps=None):
@@ -231,8 +237,9 @@ class StructuralMissingRules(StatelessMixin, BaseEstimator, TransformerMixin):
 class DomainCleaning(StatelessMixin, BaseEstimator, TransformerMixin):
     """Все правила без обучения, собранные в разделах 2.2–2.4, 3.7, 3.8 и 4."""
 
-    def __init__(self, metro_cap: float = 4000):
+    def __init__(self, metro_cap: float = 4000, center_cap: float = 10.0):
         self.metro_cap = metro_cap
+        self.center_cap = center_cap
 
     def fit(self, X, y=None):
         return self
@@ -243,7 +250,9 @@ class DomainCleaning(StatelessMixin, BaseEstimator, TransformerMixin):
         X["ceiling_height"] = UnitsToMeters().transform(X["ceiling_height"])
         X = AreaConsistency().transform(X)
         X = FloorFeatures().transform(X)
-        X = DistanceSaturation({"metro_distance_m": self.metro_cap}).transform(X)
+        X = DistanceSaturation(
+            {"metro_distance_m": self.metro_cap, "distance_to_center_km": self.center_cap}
+        ).transform(X)
         X = StructuralMissingRules().transform(X)
         return X
 
@@ -253,7 +262,6 @@ NUM_FEATURES = [
     "living_area",
     "kitchen_area",
     "ceiling_height",
-    "distance_to_center_km",
     "owner_rating",
     "response_time_hours",
     "year_built",
@@ -262,15 +270,21 @@ NUM_FEATURES = [
     "floors_total",
     "floor",
     "rooms",
-    "metro_distance_m",
     "metro_distance_m_capped",
     "metro_distance_m_is_far",
+    "distance_to_center_km_capped",
+    "distance_to_center_km_is_far",
     "is_first_floor",
     "is_last_floor",
     "elevator",
     "appliances",
     "pets_allowed",
 ]
+
+# индикатор пропуска ставим только там, где он не дублирует другой признак
+# (floors_total: этажность неизвестна, и это не восстановимо из других колонок);
+# owner_rating не индицируем, потому что пропуск == seller_type == 'агентство'
+NUM_FEATURES_WITH_INDICATOR = ["floors_total"]
 
 CAT_FEATURES = [
     "district",
@@ -291,34 +305,47 @@ def read_raw(path) -> pd.DataFrame:
 def build_preprocessor(num_features=None, cat_features=None) -> ColumnTransformer:
     """Пайплайн предобработки: принимает сырой DataFrame, отдаёт матрицу признаков.
 
-    Числовые: медиана по train + индикатор пропуска, затем масштабирование.
+    Числовые без индикатора: медиана по train, затем масштабирование.
+    Числовые с индикатором: только NUM_FEATURES_WITH_INDICATOR (floors_total),
+    чтобы не плодить индикаторы, дублирующие другие признаки (owner_rating).
     Категориальные: константа «не указано», затем OneHotEncoder с min_frequency.
     """
-    num = num_features or NUM_FEATURES
-    cat = cat_features or CAT_FEATURES
+    num = NUM_FEATURES if num_features is None else num_features
+    cat = CAT_FEATURES if cat_features is None else cat_features
+    num_with_indicator = [c for c in num if c in NUM_FEATURES_WITH_INDICATOR]
+    num_plain = [c for c in num if c not in NUM_FEATURES_WITH_INDICATOR]
 
-    return ColumnTransformer(
-        [
-            (
-                "num",
-                Pipeline(
-                    [
-                        ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
-                        ("scaler", StandardScaler()),
-                    ]
-                ),
-                num,
+    def numeric_branch(add_indicator: bool) -> Pipeline:
+        return Pipeline(
+            [
+                ("imputer", SimpleImputer(strategy="median", add_indicator=add_indicator)),
+                ("scaler", StandardScaler()),
+            ]
+        )
+
+    transformers = []
+    if num_plain:
+        transformers.append(("num", numeric_branch(add_indicator=False), num_plain))
+    if num_with_indicator:
+        transformers.append(("num_ind", numeric_branch(add_indicator=True), num_with_indicator))
+    transformers.append(
+        (
+            "cat",
+            Pipeline(
+                [
+                    ("imputer", SimpleImputer(strategy="constant", fill_value="не указано")),
+                    (
+                        "encoder",
+                        OneHotEncoder(
+                            handle_unknown="infrequent_if_exist",
+                            min_frequency=0.01,
+                            drop="first",
+                        ),
+                    ),
+                ]
             ),
-            (
-                "cat",
-                Pipeline(
-                    [
-                        ("imputer", SimpleImputer(strategy="constant", fill_value="не указано")),
-                        ("encoder", OneHotEncoder(handle_unknown="ignore", min_frequency=0.01)),
-                    ]
-                ),
-                cat,
-            ),
-        ],
-        remainder="drop",
+            cat,
+        )
     )
+
+    return ColumnTransformer(transformers, remainder="drop")
