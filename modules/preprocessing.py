@@ -1,9 +1,25 @@
 from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 import pandas as pd
 import numpy as np
 
 
-class ParseTypes(BaseEstimator, TransformerMixin):
+class StatelessMixin:
+    """Миксин для трансформеров без обучения.
+
+    sklearn проверяет, «обучен» ли шаг пайплайна, по наличию атрибутов с
+    подчёркиванием на конце. У правил без обучения таких атрибутов нет, поэтому
+    сообщаем sklearn, что трансформер всегда готов к работе.
+    """
+
+    def __sklearn_is_fitted__(self) -> bool:
+        return True
+
+
+class ParseTypes(StatelessMixin, BaseEstimator, TransformerMixin):
     """
     Сырые строки -> типизированный DataFrame. Без обучения, поэтому fit ничего не запоминает.
     """
@@ -27,6 +43,7 @@ class ParseTypes(BaseEstimator, TransformerMixin):
 
     def transform(self, X):
         X = X.drop(["listing_id"], axis=1)
+        X = X.replace("", np.nan)  # пустые строки из выгрузки -> настоящие пропуски
         X[self.num_comma] = X[self.num_comma].apply(
             lambda s: pd.to_numeric(s.str.replace(",", ".", regex=False), errors="coerce")
         )
@@ -47,7 +64,7 @@ def parse_rent(rent: pd.Series) -> pd.Series:
     return rent.str.replace(" ", "").apply(pd.to_numeric)
 
 
-class RenovationCatResolver(BaseEstimator, TransformerMixin):
+class RenovationCatResolver(StatelessMixin, BaseEstimator, TransformerMixin):
     """
     Список разрозненных категорий ремонта -> категории без дублирования
     """
@@ -81,7 +98,7 @@ class RenovationCatResolver(BaseEstimator, TransformerMixin):
         return X.apply(replace_cat)
 
 
-class UnitsToMeters(BaseEstimator, TransformerMixin):
+class UnitsToMeters(StatelessMixin, BaseEstimator, TransformerMixin):
     
     def fit(self, X, y=None):
         return self
@@ -106,7 +123,7 @@ def drop_corrupt_rent(
     return train.loc[keep].copy(), target.loc[keep].copy()
 
 
-class FloorFeatures(BaseEstimator, TransformerMixin):
+class FloorFeatures(StatelessMixin, BaseEstimator, TransformerMixin):
     """Чистка этажности и производные признаки этажа (без обучения).
 
     - floors_total == 0 -> NaN: сентинел «не указано», дома без этажей не бывает;
@@ -134,7 +151,7 @@ class FloorFeatures(BaseEstimator, TransformerMixin):
         return X
 
 
-class DistanceSaturation(BaseEstimator, TransformerMixin):
+class DistanceSaturation(StatelessMixin, BaseEstimator, TransformerMixin):
     """Обрезка расстояний в точке насыщения и флаг «далеко» (без обучения).
 
     После порога цена от расстояния уже не зависит, поэтому линейной модели
@@ -159,7 +176,7 @@ class DistanceSaturation(BaseEstimator, TransformerMixin):
         return X
 
 
-class AreaConsistency(BaseEstimator, TransformerMixin):
+class AreaConsistency(StatelessMixin, BaseEstimator, TransformerMixin):
     """Инвариант планировки: общая площадь не меньше суммы жилой и кухни (без обучения).
 
     В данных есть строки, где living_area + kitchen_area > total_area. Правим
@@ -181,3 +198,123 @@ class AreaConsistency(BaseEstimator, TransformerMixin):
         inconsistent = (parts > total + self.tolerance).fillna(False)
         X["total_area"] = total.mask(inconsistent, parts)
         return X
+
+
+class StructuralMissingRules(StatelessMixin, BaseEstimator, TransformerMixin):
+    """Правила заполнения, выбранные в разделе 4 (без обучения).
+
+    - kitchen_area = 0 для студий: у студии нет отдельной кухни;
+    - parking: пропуск -> «нет», потому что распределение пропусков совпадает с этой категорией;
+    - max_tenants: пропуск -> rooms + 1 (медиана признака внутри каждой группы комнат).
+    """
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+
+        studios = X["rooms"].eq(0)
+        X.loc[studios, "kitchen_area"] = X.loc[studios, "kitchen_area"].fillna(0)
+
+        if "parking" in X.columns:
+            X["parking"] = X["parking"].fillna("нет")
+
+        X["max_tenants"] = X["max_tenants"].fillna(X["rooms"] + 1).astype("Int64")
+        return X
+
+
+class DomainCleaning(StatelessMixin, BaseEstimator, TransformerMixin):
+    """Все правила без обучения, собранные в разделах 2.2–2.4, 3.7, 3.8 и 4."""
+
+    def __init__(self, metro_cap: float = 4000):
+        self.metro_cap = metro_cap
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        X["renovation"] = RenovationCatResolver().transform(X["renovation"])
+        X["ceiling_height"] = UnitsToMeters().transform(X["ceiling_height"])
+        X = AreaConsistency().transform(X)
+        X = FloorFeatures().transform(X)
+        X = DistanceSaturation({"metro_distance_m": self.metro_cap}).transform(X)
+        X = StructuralMissingRules().transform(X)
+        return X
+
+
+NUM_FEATURES = [
+    "total_area",
+    "living_area",
+    "kitchen_area",
+    "ceiling_height",
+    "distance_to_center_km",
+    "owner_rating",
+    "response_time_hours",
+    "year_built",
+    "balcony",
+    "max_tenants",
+    "floors_total",
+    "floor",
+    "rooms",
+    "metro_distance_m",
+    "metro_distance_m_capped",
+    "metro_distance_m_is_far",
+    "is_first_floor",
+    "is_last_floor",
+    "elevator",
+    "appliances",
+    "pets_allowed",
+]
+
+CAT_FEATURES = [
+    "district",
+    "house_type",
+    "renovation",
+    "furniture",
+    "parking",
+    "seller_type",
+    "floor_bin",
+]
+
+
+def read_raw(path) -> pd.DataFrame:
+    """Чтение сырой выгрузки: тот же формат, что в разделе 1."""
+    return pd.read_csv(path, sep=";", dtype=str, keep_default_na=False, encoding="utf-8")
+
+
+def build_preprocessor(num_features=None, cat_features=None) -> ColumnTransformer:
+    """Пайплайн предобработки: принимает сырой DataFrame, отдаёт матрицу признаков.
+
+    Числовые: медиана по train + индикатор пропуска, затем масштабирование.
+    Категориальные: константа «не указано», затем OneHotEncoder с min_frequency.
+    """
+    num = num_features or NUM_FEATURES
+    cat = cat_features or CAT_FEATURES
+
+    return ColumnTransformer(
+        [
+            (
+                "num",
+                Pipeline(
+                    [
+                        ("imputer", SimpleImputer(strategy="median", add_indicator=True)),
+                        ("scaler", StandardScaler()),
+                    ]
+                ),
+                num,
+            ),
+            (
+                "cat",
+                Pipeline(
+                    [
+                        ("imputer", SimpleImputer(strategy="constant", fill_value="не указано")),
+                        ("encoder", OneHotEncoder(handle_unknown="ignore", min_frequency=0.01)),
+                    ]
+                ),
+                cat,
+            ),
+        ],
+        remainder="drop",
+    )
