@@ -1,0 +1,11 @@
+{
+  "model": "LinearRegression + log1p target",
+  "features": "logs variant (53 features)",
+  "n_features": 53,
+  "trained_on_rows": 9586,
+  "holdout_clean_val": {
+    "R2": 0.902,
+    "MAE": 3062.7493,
+    "RMSE": 4510.4903
+  }
+}
