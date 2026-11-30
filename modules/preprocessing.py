@@ -46,8 +46,8 @@ class ParseTypes(StatelessMixin, BaseEstimator, TransformerMixin):
         X = X.replace("", np.nan)  # пустые строки из выгрузки -> настоящие пропуски
         X[self.num_comma] = X[self.num_comma].apply(
             lambda s: pd.to_numeric(s.str.replace(",", ".", regex=False), errors="coerce")
-        )
-        X[self.num_plain] = X[self.num_plain].apply(pd.to_numeric, errors="coerce")
+        ).astype("float64")
+        X[self.num_plain] = X[self.num_plain].apply(pd.to_numeric, errors="coerce").astype("float64")
         X[self.int_null] = X[self.int_null].apply(pd.to_numeric, errors="coerce").astype("Int64")
         X["rooms"] = X["rooms"].replace({"студия": 0}).pipe(pd.to_numeric, errors="coerce")
         X[self.bool_cols] = X[self.bool_cols].apply(lambda s: s.map({"1": True, "0": False}))
@@ -218,7 +218,11 @@ class StructuralMissingRules(StatelessMixin, BaseEstimator, TransformerMixin):
         X.loc[studios, "kitchen_area"] = X.loc[studios, "kitchen_area"].fillna(0)
 
         if "parking" in X.columns:
-            X["parking"] = X["parking"].fillna("нет")
+            parking = X["parking"]
+            if isinstance(parking.dtype, pd.CategoricalDtype):
+                if "нет" not in parking.cat.categories:
+                    parking = parking.cat.add_categories(["нет"])
+            X["parking"] = parking.fillna("нет")
 
         X["max_tenants"] = X["max_tenants"].fillna(X["rooms"] + 1).astype("Int64")
         return X
