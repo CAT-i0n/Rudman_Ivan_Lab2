@@ -128,8 +128,6 @@ python inference.py --test_path data/interim/test.csv
 `models/final_model.joblib` — один объект `Pipeline(preprocessor_logs + LinearRegression на log1p)`.  
 На вход принимает сырой DataFrame того же формата, что `rent_v24.csv`, на выходе — прогноз в рублях.
 
-Проверка на 5 сырых строках теста выполнена в `02_modeling.ipynb`.
-
 ## Инференс
 
 ```bash
